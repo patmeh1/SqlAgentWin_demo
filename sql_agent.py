@@ -12,6 +12,35 @@ import struct
 from azure.identity import DefaultAzureCredential, AzureCliCredential
 
 
+def get_available_sql_driver():
+    """Detect and return the best available SQL Server ODBC driver."""
+    drivers = [d for d in pyodbc.drivers() if 'SQL Server' in d]
+    
+    # Prefer drivers in this order
+    preferred_drivers = [
+        'ODBC Driver 18 for SQL Server',
+        'ODBC Driver 17 for SQL Server',
+        'ODBC Driver 13 for SQL Server',
+        'SQL Server Native Client 11.0',
+        'SQL Server'
+    ]
+    
+    for preferred in preferred_drivers:
+        if preferred in drivers:
+            return preferred
+    
+    # If no preferred driver found, return the first available
+    if drivers:
+        return drivers[0]
+    
+    # No driver found
+    raise Exception(
+        "No SQL Server ODBC driver found. Please install ODBC Driver 18 for SQL Server.\n"
+        "Download from: https://learn.microsoft.com/en-us/sql/connect/odbc/download-odbc-driver-for-sql-server\n"
+        "Or see INSTALL_ODBC_DRIVER.md for detailed instructions."
+    )
+
+
 class SQLAgent:
     """Agent that translates natural language to SQL queries and executes them."""
     
@@ -25,14 +54,16 @@ class SQLAgent:
         azure_openai_api_key: str = None,
         azure_openai_deployment: str = None,
         azure_openai_api_version: str = "2024-08-01-preview",
-        use_azure_ad: bool = True
+        use_azure_ad: bool = False,
+        auth_type: str = "windows"
     ):
         """Initialize the SQL Agent with database and Azure OpenAI credentials."""
         self.sql_server = sql_server
         self.sql_database = sql_database
         self.sql_username = sql_username
         self.sql_password = sql_password
-        self.use_azure_ad = use_azure_ad or (sql_username is None and sql_password is None)
+        self.auth_type = auth_type.lower()
+        self.use_azure_ad = use_azure_ad
         
         # Initialize Azure OpenAI client
         self.client = AzureOpenAI(
@@ -42,11 +73,30 @@ class SQLAgent:
         )
         self.deployment = azure_openai_deployment
         
+        # Detect available ODBC driver
+        try:
+            self.odbc_driver = get_available_sql_driver()
+            print(f"Using ODBC driver: {self.odbc_driver}")
+        except Exception as e:
+            print(f"ERROR: {e}")
+            raise
+        
         # Build connection string based on auth type
-        if self.use_azure_ad:
+        if self.auth_type == "windows":
+            # Windows Authentication (Trusted Connection)
+            self.connection_string = (
+                f"Driver={{{self.odbc_driver}}};"
+                f"Server={sql_server};"
+                f"Database={sql_database};"
+                f"Trusted_Connection=yes;"
+                f"TrustServerCertificate=yes;"
+            )
+            self.token_struct = None
+            print(f"Using Windows Authentication")
+        elif self.auth_type == "azure_ad":
             # Azure AD authentication
             self.connection_string = (
-                f"Driver={{ODBC Driver 18 for SQL Server}};"
+                f"Driver={{{self.odbc_driver}}};"
                 f"Server=tcp:{sql_server},1433;"
                 f"Database={sql_database};"
                 f"Encrypt=yes;"
@@ -59,23 +109,23 @@ class SQLAgent:
                 token = credential.get_token("https://database.windows.net/.default")
                 self.token_bytes = token.token.encode("utf-16-le")
                 self.token_struct = struct.pack(f'<I{len(self.token_bytes)}s', len(self.token_bytes), self.token_bytes)
+                print(f"Using Azure AD Authentication")
             except Exception as e:
                 print(f"Warning: Could not get Azure AD token: {e}")
                 print("Falling back to environment variables if available...")
                 self.token_struct = None
         else:
-            # SQL authentication
+            # SQL Server authentication
             self.connection_string = (
-                f"Driver={{ODBC Driver 18 for SQL Server}};"
-                f"Server=tcp:{sql_server},1433;"
+                f"Driver={{{self.odbc_driver}}};"
+                f"Server={sql_server};"
                 f"Database={sql_database};"
                 f"Uid={sql_username};"
                 f"Pwd={sql_password};"
-                f"Encrypt=yes;"
-                f"TrustServerCertificate=no;"
-                f"Connection Timeout=30;"
+                f"TrustServerCertificate=yes;"
             )
             self.token_struct = None
+            print(f"Using SQL Server Authentication")
         
         # Get database schema on initialization
         self.schema_info = self._get_database_schema()
@@ -85,12 +135,12 @@ class SQLAgent:
     
     def _get_connection(self):
         """Get a database connection with appropriate authentication."""
-        if self.use_azure_ad and self.token_struct:
+        if self.auth_type == "azure_ad" and self.token_struct:
             # Connect with Azure AD token
             SQL_COPT_SS_ACCESS_TOKEN = 1256  # Connection option for access token
             conn = pyodbc.connect(self.connection_string, attrs_before={SQL_COPT_SS_ACCESS_TOKEN: self.token_struct})
         else:
-            # Connect with connection string (SQL auth or env vars)
+            # Connect with connection string (Windows auth or SQL auth)
             conn = pyodbc.connect(self.connection_string)
         return conn
     
@@ -373,6 +423,8 @@ Please provide a natural language answer to the user's question based on these r
 
 def create_agent_from_env() -> SQLAgent:
     """Create SQLAgent instance from environment variables."""
+    auth_type = os.getenv('SQL_AUTH_TYPE', 'windows').lower()
+    
     return SQLAgent(
         sql_server=os.getenv('SQL_SERVER'),
         sql_database=os.getenv('SQL_DATABASE'),
@@ -381,5 +433,6 @@ def create_agent_from_env() -> SQLAgent:
         azure_openai_endpoint=os.getenv('AZURE_OPENAI_ENDPOINT'),
         azure_openai_api_key=os.getenv('AZURE_OPENAI_API_KEY'),
         azure_openai_deployment=os.getenv('AZURE_OPENAI_DEPLOYMENT'),
-        azure_openai_api_version=os.getenv('AZURE_OPENAI_API_VERSION', '2024-08-01-preview')
+        azure_openai_api_version=os.getenv('AZURE_OPENAI_API_VERSION', '2024-08-01-preview'),
+        auth_type=auth_type
     )

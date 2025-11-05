@@ -186,18 +186,25 @@ if __name__ == '__main__':
     # Check authentication type
     sql_username = os.getenv('SQL_USERNAME')
     sql_password = os.getenv('SQL_PASSWORD')
-    auth_type = os.getenv('SQL_AUTH_TYPE', 'azure_ad')
+    auth_type = os.getenv('SQL_AUTH_TYPE', 'windows').lower()
     
     if auth_type == 'sql' and (not sql_username or not sql_password):
         print("ERROR: SQL authentication requires SQL_USERNAME and SQL_PASSWORD")
         exit(1)
+    
+    # Determine authentication display
+    auth_display = {
+        'windows': 'Windows Authentication',
+        'sql': 'SQL Server Authentication',
+        'azure_ad': 'Azure AD Authentication'
+    }.get(auth_type, auth_type)
     
     print("=" * 60)
     print("SQL Agent Demo - Web Application")
     print("=" * 60)
     print(f"SQL Server: {os.getenv('SQL_SERVER')}")
     print(f"SQL Database: {os.getenv('SQL_DATABASE')}")
-    print(f"Authentication: {'Azure AD' if auth_type == 'azure_ad' else 'SQL Authentication'}")
+    print(f"Authentication: {auth_display}")
     print(f"Azure OpenAI Deployment: {os.getenv('AZURE_OPENAI_DEPLOYMENT')}")
     print("=" * 60)
     print("\nStarting Flask application...")
